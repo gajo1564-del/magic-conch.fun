@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>神奇海螺 The Magic Conch</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="apple-touch-icon" href="conch.png">
+    <link rel="manifest" href="manifest.json">
+
+    <style>
+        body { 
+            user-select: none; 
+            -webkit-user-select: none; 
+            touch-action: manipulation; 
+            background-color: #1e1b4b; /* 深紫色背景 */
+        }
+        
+        /* 海螺動畫狀態 */
+        .conch-idle { transform: scale(1); filter: drop-shadow(0 10px 15px rgba(0,0,0,0.3)); }
+        .conch-listening { animation: pulse-glow 1.5s infinite; }
+        .conch-thinking { animation: gentle-spin 2s infinite linear; }
+        .conch-speaking { animation: bounce-speak 0.4s infinite; }
+
+        @keyframes pulse-glow {
+            0%, 100% { transform: scale(1); filter: drop-shadow(0 0 20px rgba(96, 165, 250, 0.6)); }
+            50% { transform: scale(1.05); filter: drop-shadow(0 0 40px rgba(96, 165, 250, 0.9)); }
+        }
+        @keyframes gentle-spin {
+            0% { transform: rotate(0deg); }
+            50% { transform: rotate(10deg) scale(0.95); }
+            100% { transform: rotate(0deg); }
+        }
+        @keyframes bounce-speak {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-8px); }
+        }
+
+        /* 隱藏滾動條 */
+        ::-webkit-scrollbar { display: none; }
+    </style>
+</head>
+<body class="h-screen w-screen overflow-hidden flex flex-col items-center justify-center relative font-sans text-white">
+
+    <div id="app" class="w-full h-full flex flex-col items-center justify-center">
+        
+        <div v-if="!apiKey" class="absolute inset-0 z-50 bg-indigo-950 flex flex-col items-center justify-center p-8 text-center">
+            <div class="mb-6 text-6xl">🐚</div>
+            <h2 class="text-2xl font-bold mb-4 text-yellow-400">啟動神奇海螺</h2>
+            <p class="text-gray-300 mb-6 text-sm">輸入啟用碼</p>
+            <input type="password" v-model="tempKey" class="w-full max-w-xs bg-gray-800 border border-indigo-400 rounded-xl p-4 text-white mb-4 focus:outline-none focus:ring-2 focus:ring-yellow-400" placeholder="sk-...">
+            <button @click="saveKey" class="bg-yellow-500 hover:bg-yellow-400 text-indigo-900 px-10 py-4 rounded-full font-black text-lg transition-transform active:scale-95">
+                準備好了！
+            </button>
+        </div>
+
+        <div class="absolute top-16 w-full text-center px-6">
+            <h1 class="text-2xl font-black tracking-widest text-blue-200 opacity-80 uppercase">
+                {{ statusText }}
+            </h1>
+            <div class="h-20 flex items-center justify-center">
+                <p v-if="transcript" class="text-xl text-yellow-200 font-bold bg-black/40 rounded-2xl py-3 px-6 backdrop-blur-md shadow-xl border border-white/10 animate-in fade-in zoom-in duration-300">
+                    {{ transcript }}
+                </p>
+            </div>
+        </div>
+
+        <div class="relative w-72 h-72 sm:w-96 sm:h-96 flex items-center justify-center cursor-pointer active:scale-95 transition-transform" @click="handleInteraction">
+            <div class="absolute inset-0 bg-blue-400/20 rounded-full blur-3xl transition-opacity duration-500" :class="status !== 'idle' ? 'opacity-100' : 'opacity-0'"></div>
+            
+<img v-if="hasImage" src="conch.png" 
+     class="w-full h-full object-contain transition-all duration-300 z-10 bg-white rounded-full p-8 shadow-[0_0_50px_rgba(255,255,255,0.4)]"
+     :class="conchClass"
+     @error="hasImage = false" 
+     alt="Magic Conch">
+            <div v-else class="text-[120px] z-10 select-none" :class="conchClass">🐚</div>
+        </div>
+
+        <div class="absolute bottom-12 text-blue-300/60 text-sm font-medium tracking-widest animate-pulse" v-if="status === 'idle'">
+            點擊海螺開始說話
+        </div>
+        
+        <button @click="clearKey" class="absolute bottom-4 right-4 opacity-10 text-[10px] text-white">RESET KEY</button>
+    </div>
+
+    <script>
+        const { createApp, ref, computed, onMounted } = Vue;
+
+        createApp({
+            setup() {
+                const apiKey = ref(localStorage.getItem('venice-api-key') || '');
+                const tempKey = ref('');
+                const status = ref('idle'); 
+                const transcript = ref('');
+                const hasImage = ref(true);
+                const history = ref([]); // 輕量記憶
+                
+                const baseUrl = 'https://api.venice.ai/api/v1';
+                const modelId = 'google-gemma-3-27b-it'; // qwen不斷跑思考過程出來只好換掉
+                
+                const systemPrompt = `你現在是卡通『海綿寶寶』裡的『神奇海螺』。
+你的性格：傲嬌、頑皮、幽默，說話帶點戲劇化。
+說話對象：五到七歲的小朋友。
+
+限制規則：
+1. **不可太正經回答**。如果你要拒絕，請說：『噢～親愛的，海螺現在想去海底午睡，不想理你！』或『等你的冰淇淋分我一口再說！』。
+2. **長度限制**：每句話嚴格控制在 15-20 個字以內。
+3. **語調關鍵字**：多用『喔、耶、哼、哈哈、才不告訴你咧』。
+4. **禁止思考**：直接給出海螺的回覆，不要分析問題。
+5. **安全護欄**：遇到壞話，請回答：『哎呀！你的嘴巴剛才噴出了黑色的章魚墨水，海螺聽不到！』`;
+
+                // --- 語音合成 (TTS) ---
+const speak = (text) => {
+    if (!window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = 'zh-TW';
+    
+    // 關鍵微調
+    utterance.rate = 1.2;  // 稍微快一點，感覺比較活潑
+    utterance.pitch = 1.5; // 音高拉高，會有類似卡通人物的「尖叫感」或是可愛感
+
+    // 隨機選一個聲音（Android 通常有不同的中文語音包）
+    const voices = window.speechSynthesis.getVoices();
+    const twVoice = voices.find(v => v.lang === 'zh-TW' || v.name.includes('Google 國語'));
+    if (twVoice) utterance.voice = twVoice;
+
+    utterance.onstart = () => { status.value = 'speaking'; };
+    utterance.onend = () => { status.value = 'idle'; };
+    
+    window.speechSynthesis.speak(utterance);
+};
+
+                // --- 語音辨識 (STT) ---
+                let recognition = null;
+                const initRecognition = () => {
+                    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+                    if (!SpeechRecognition) return;
+
+                    recognition = new SpeechRecognition();
+                    recognition.lang = 'zh-TW';
+                    recognition.continuous = false;
+                    recognition.interimResults = true;
+
+                    recognition.onstart = () => { 
+                        status.value = 'listening'; 
+                        transcript.value = '正在聽...';
+                    };
+                    
+                    recognition.onresult = (event) => {
+                        transcript.value = event.results[event.resultIndex][0].transcript;
+                    };
+
+                    recognition.onend = () => {
+                        if (transcript.value && transcript.value !== '正在聽...' && status.value === 'listening') {
+                            askVenice(transcript.value);
+                        } else if (status.value === 'listening') {
+                            status.value = 'idle';
+                            transcript.value = '';
+                        }
+                    };
+                };
+
+// --- 呼叫 Venice API ---
+const askVenice = async (userText) => {
+    status.value = 'thinking';
+    
+    // 紀錄記憶 (保留最近 3 輪)
+    history.value.push({ role: 'user', content: userText });
+    if (history.value.length > 6) history.value = history.value.slice(-6);
+
+    try {
+        const res = await fetch(`${baseUrl}/chat/completions`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${apiKey.value}`
+            },
+            body: JSON.stringify({
+                model: modelId,
+                messages: [{ role: 'system', content: systemPrompt }, ...history.value],
+                temperature: 0.8,
+                max_tokens: 150,
+                // --- 新增：Venice 專屬參數控制 ---
+                venice_parameters: {
+                    include_venice_system_prompt: false, // 禁用官方預設提示詞，避免引發多餘思考
+                    strip_thinking_response: true,      // 強制移除思考內容
+                    disable_thinking: true              // 嘗試完全禁用思考模式 (如果模型支援)
+                }
+            })
+        });
+
+        const data = await res.json();
+        
+        // 取得回覆內容
+        let reply = data.choices[0].message.content;
+
+        // 【雙重保險】前端過濾邏輯：移除 <think> 標籤與內文
+        reply = reply.replace(/<think>[\s\S]*?<\/think>/gi, "");
+        // 移除 Markdown 符號與多餘空白
+        reply = reply.replace(/[\*\#\_\>\-]/g, "").trim();
+
+        if (!reply) {
+            reply = "噢～海螺剛才分心了，你能再說一次嗎？";
+        }
+
+        transcript.value = reply;
+        speak(reply);
+
+    } catch (e) {
+        console.error("API Error:", e);
+        status.value = 'idle';
+        transcript.value = '海螺感冒了...';
+        speak("海螺感冒了，聽不清你在說什麼。");
+    }
+};
+                // --- 互動邏輯 (防連點) ---
+                let lastClick = 0;
+                const handleInteraction = () => {
+                    const now = Date.now();
+                    if (now - lastClick < 500) return;
+                    lastClick = now;
+
+                    if (status.value === 'thinking') return;
+                    if (status.value === 'speaking') {
+                        window.speechSynthesis.cancel();
+                        status.value = 'idle';
+                        return;
+                    }
+
+                    if (!recognition) initRecognition();
+                    try { recognition.start(); } catch(e) { recognition.stop(); }
+                };
+
+                const saveKey = () => {
+                    if(!tempKey.value) return;
+                    apiKey.value = tempKey.value;
+                    localStorage.setItem('venice-api-key', tempKey.value);
+                };
+                
+                const clearKey = () => {
+                    localStorage.removeItem('venice-api-key');
+                    location.reload();
+                };
+
+                const conchClass = computed(() => ({
+                    'conch-listening': status.value === 'listening',
+                    'conch-thinking': status.value === 'thinking',
+                    'conch-speaking': status.value === 'speaking',
+                    'conch-idle': status.value === 'idle'
+                }));
+                
+                const statusText = computed(() => {
+                    if (status.value === 'listening') return '正在聆聽';
+                    if (status.value === 'thinking') return '正在思考';
+                    if (status.value === 'speaking') return '神奇海螺說';
+                    return '神奇海螺';
+                });
+
+                return {
+                    apiKey, tempKey, saveKey, clearKey,
+                    status, transcript, handleInteraction,
+                    conchClass, statusText, hasImage
+                };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>

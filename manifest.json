@@ -1,0 +1,17 @@
+{
+    "name": "神奇海螺",
+    "short_name": "神奇海螺",
+    "start_url": "/index.html", 
+    "display": "standalone",
+    "background_color": "#1e1b4b",
+    "theme_color": "#1e1b4b",
+    "orientation": "portrait",
+    "icons": [
+        {
+            "src": "conch.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any maskable"
+        }
+    ]
+}
